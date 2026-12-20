@@ -25,9 +25,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"loglynx/internal/database/repositories"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -276,12 +278,69 @@ func (h *DashboardHandler) GetTopPaths(c *gin.Context) {
 		}
 	}
 
-	paths, err := h.statsRepo.GetTopPaths(h.getHours(c), limit, h.convertToRepoFilters(h.getServiceFilters(c)), h.buildExcludeIPFilter(c))
+	status, err := parsePathStatusFilter(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var paths []*repositories.PathStats
+	if status == nil {
+		paths, err = h.statsRepo.GetTopPaths(h.getHours(c), limit, h.convertToRepoFilters(h.getServiceFilters(c)), h.buildExcludeIPFilter(c))
+	} else {
+		paths, err = h.statsRepo.GetTopPathsByStatus(h.getHours(c), limit, h.convertToRepoFilters(h.getServiceFilters(c)), h.buildExcludeIPFilter(c), status)
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top paths"})
 		return
 	}
 	c.JSON(http.StatusOK, paths)
+}
+
+// maxStatusValues limits the number of status values accepted per request
+const maxStatusValues = 20
+
+// parsePathStatusFilter reads `status` (codes like 404 or classes like 5xx, repeated or comma-separated)
+// and `by_status` (true/false). It returns nil when neither is given, so the unfiltered query is used.
+func parsePathStatusFilter(c *gin.Context) (*repositories.PathStatusFilter, error) {
+	raw := c.QueryArray("status")
+	byStatusParam := c.Query("by_status")
+	if len(raw) == 0 && byStatusParam == "" {
+		return nil, nil
+	}
+
+	filter := &repositories.PathStatusFilter{}
+	if byStatusParam != "" {
+		byStatus, err := strconv.ParseBool(byStatusParam)
+		if err != nil {
+			return nil, fmt.Errorf("by_status must be true or false")
+		}
+		filter.ByStatus = byStatus
+	}
+
+	count := 0
+	for _, entry := range raw {
+		for _, value := range strings.Split(entry, ",") {
+			value = strings.ToLower(strings.TrimSpace(value))
+			if value == "" {
+				continue
+			}
+			count++
+			if count > maxStatusValues {
+				return nil, fmt.Errorf("at most %d status values are allowed", maxStatusValues)
+			}
+			if len(value) == 3 && strings.HasSuffix(value, "xx") && value[0] >= '1' && value[0] <= '5' {
+				filter.Classes = append(filter.Classes, int(value[0]-'0'))
+				continue
+			}
+			code, err := strconv.Atoi(value)
+			if err != nil || code < 100 || code > 599 {
+				return nil, fmt.Errorf("status must be a code between 100 and 599 or a class like 5xx")
+			}
+			filter.Codes = append(filter.Codes, code)
+		}
+	}
+	return filter, nil
 }
 
 // GetTopCountries returns top countries

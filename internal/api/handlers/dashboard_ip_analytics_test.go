@@ -40,6 +40,11 @@ func (m *MockStatsRepository) GetTrafficHeatmap(days int, filters []repositories
 	return args.Get(0).([]*repositories.TrafficHeatmapData), args.Error(1)
 }
 
+func (m *MockStatsRepository) GetTopPathsByStatus(hours int, limit int, filters []repositories.ServiceFilter, excludeIP *repositories.ExcludeIPFilter, status *repositories.PathStatusFilter) ([]*repositories.PathStats, error) {
+	args := m.Called(hours, limit, filters, excludeIP, status)
+	return args.Get(0).([]*repositories.PathStats), args.Error(1)
+}
+
 func (m *MockStatsRepository) GetTopPaths(hours int, limit int, filters []repositories.ServiceFilter, excludeIP *repositories.ExcludeIPFilter) ([]*repositories.PathStats, error) {
 	args := m.Called(hours, limit, filters, excludeIP)
 	return args.Get(0).([]*repositories.PathStats), args.Error(1)

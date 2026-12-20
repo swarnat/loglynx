@@ -53,6 +53,7 @@ type StatsRepository interface {
 	GetStatusCodeTimeline(hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*StatusCodeTimelineData, error)
 	GetTrafficHeatmap(days int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*TrafficHeatmapData, error)
 	GetTopPaths(hours int, limit int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*PathStats, error)
+	GetTopPathsByStatus(hours int, limit int, filters []ServiceFilter, excludeIP *ExcludeIPFilter, status *PathStatusFilter) ([]*PathStats, error)
 	GetTopCountries(hours int, limit int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*CountryStats, error)
 	GetTopIPAddresses(hours int, limit int, filters []ServiceFilter, excludeIP *ExcludeIPFilter, tagFilter string, ipFilter *IPStatsFilter) ([]*IPStats, error)
 	GetStatusCodeDistribution(hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*StatusCodeStats, error)
@@ -323,6 +324,16 @@ type PathStats struct {
 	Host            string  `json:"host"`
 	BackendName     string  `json:"backend_name"`
 	BackendURL      string  `json:"backend_url"`
+	// StatusCode is only set when rows are split per status code (PathStatusFilter.ByStatus)
+	StatusCode int `json:"status_code,omitempty"`
+}
+
+// PathStatusFilter restricts top paths to HTTP status codes.
+// Codes and Classes are combined with OR; an empty filter matches every status code.
+type PathStatusFilter struct {
+	Codes    []int // exact status codes, e.g. 200 or 404
+	Classes  []int // status classes 1-5, e.g. 5 matches 500-599
+	ByStatus bool  // return one row per path and status code
 }
 
 // CountryStats holds country statistics
@@ -1360,6 +1371,55 @@ func (r *statsRepo) GetTopPaths(hours int, limit int, filters []ServiceFilter, e
 
 	if err != nil {
 		r.logger.WithCaller().Error("Failed to get top paths", r.logger.Args("error", err))
+		return nil, err
+	}
+
+	return paths, nil
+}
+
+// GetTopPathsByStatus returns the most accessed paths restricted to the given status codes or classes.
+// With status.ByStatus each row is one path/status code pair and carries StatusCode.
+func (r *statsRepo) GetTopPathsByStatus(hours int, limit int, filters []ServiceFilter, excludeIP *ExcludeIPFilter, status *PathStatusFilter) ([]*PathStats, error) {
+	var paths []*PathStats
+
+	columns := "path"
+	if status != nil && status.ByStatus {
+		columns = "path, status_code"
+	}
+
+	query := r.db.Model(&models.HTTPRequest{}).
+		Select(columns + ", COUNT(*) as hits, COUNT(DISTINCT client_ip) as unique_visitors, " +
+			"COALESCE(AVG(CASE WHEN response_time_ms > 0 THEN response_time_ms END), 0) as avg_response_time, " +
+			"COALESCE(SUM(response_size), 0) as total_bandwidth")
+
+	if hours > 0 {
+		since := time.Now().Add(-time.Duration(hours) * time.Hour)
+		query = query.Where("timestamp > ?", since)
+	}
+
+	if status != nil && (len(status.Codes) > 0 || len(status.Classes) > 0) {
+		conds := []string{}
+		args := []interface{}{}
+		if len(status.Codes) > 0 {
+			conds = append(conds, "status_code IN (?)")
+			args = append(args, status.Codes)
+		}
+		for _, class := range status.Classes {
+			conds = append(conds, "(status_code >= ? AND status_code < ?)")
+			args = append(args, class*100, (class+1)*100)
+		}
+		query = query.Where("("+strings.Join(conds, " OR ")+")", args...)
+	}
+
+	query = r.applyServiceFilters(query, filters)
+	if excludeIP != nil {
+		query = r.applyExcludeIPs(query, excludeIP.ClientIPs, excludeIP.ExcludeServices)
+	}
+
+	query = query.Group(columns).Order("hits DESC, " + columns).Limit(limit)
+
+	if err := query.Scan(&paths).Error; err != nil {
+		r.logger.WithCaller().Error("Failed to get top paths by status", r.logger.Args("error", err))
 		return nil, err
 	}
 

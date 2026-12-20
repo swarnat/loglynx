@@ -250,6 +250,32 @@ paths:
         - $ref: '#/components/parameters/ExcludedIPs'
         - $ref: '#/components/parameters/ExcludeServices'
         - $ref: '#/components/parameters/ExcludeServiceTypes'
+        - name: limit
+          in: query
+          description: Maximum number of paths to return
+          schema:
+            type: integer
+            minimum: 1
+            default: 10
+        - name: status
+          in: query
+          description: |
+            Only count requests with these HTTP status codes. Accepts exact codes (`200`, `404`)
+            and classes (`2xx` to `5xx`), repeated or comma-separated, at most 20 values.
+            Values are combined with OR. Example: `status=404&status=5xx`.
+          schema:
+            type: array
+            items:
+              type: string
+              example: "5xx"
+          style: form
+          explode: true
+        - name: by_status
+          in: query
+          description: Return one row per path and status code and include `status_code` in each row
+          schema:
+            type: boolean
+            default: false
 
       responses:
         '200':
@@ -260,6 +286,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/PathStats'
+        '400':
+          description: Invalid `status` or `by_status` value
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -2335,6 +2363,10 @@ components:
           format: int64
           description: Total bandwidth in bytes
           example: 10485760
+        status_code:
+          type: integer
+          description: HTTP status code, only present when `by_status=true`
+          example: 502
 
     CountryStats:
       type: object
