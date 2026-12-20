@@ -35,6 +35,11 @@ func (m *MockStatsRepository) GetStatusCodeTimeline(hours int, filters []reposit
 	return args.Get(0).([]*repositories.StatusCodeTimelineData), args.Error(1)
 }
 
+func (m *MockStatsRepository) GetPathTimeline(path string, match string, hours int, filters []repositories.ServiceFilter, excludeIP *repositories.ExcludeIPFilter) ([]*repositories.TimelineData, error) {
+	args := m.Called(path, match, hours, filters, excludeIP)
+	return args.Get(0).([]*repositories.TimelineData), args.Error(1)
+}
+
 func (m *MockStatsRepository) GetTrafficHeatmap(days int, filters []repositories.ServiceFilter, excludeIP *repositories.ExcludeIPFilter) ([]*repositories.TrafficHeatmapData, error) {
 	args := m.Called(days, filters, excludeIP)
 	return args.Get(0).([]*repositories.TrafficHeatmapData), args.Error(1)

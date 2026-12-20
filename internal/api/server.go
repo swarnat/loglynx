@@ -275,6 +275,7 @@ func NewServer(cfg *Config, dashboardHandler *handlers.DashboardHandler, realtim
 		// Timeline data
 		api.GET("/stats/timeline", dashboardHandler.GetTimeline)
 		api.GET("/stats/timeline/status-codes", dashboardHandler.GetStatusCodeTimeline)
+		api.GET("/stats/timeline/path", dashboardHandler.GetPathTimeline)
 		api.GET("/stats/heatmap/traffic", dashboardHandler.GetTrafficHeatmap)
 
 		// Top stats

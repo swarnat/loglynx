@@ -454,6 +454,16 @@ const LogLynxAPI = {
     },
 
     /**
+     * Get request timeline for a single path
+     * @param {string} path - Path to match
+     * @param {number} hours - Number of hours to fetch
+     * @param {string} match - 'exact', 'prefix' or 'contains'
+     */
+    async getPathTimeline(path, hours = 168, match = 'exact') {
+        return this.get('/stats/timeline/path', { path, hours, match });
+    },
+
+    /**
      * Get traffic heatmap data
      * @param {number} days - Number of days (1-365)
      */

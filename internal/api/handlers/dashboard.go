@@ -249,6 +249,30 @@ func (h *DashboardHandler) GetStatusCodeTimeline(c *gin.Context) {
 	c.JSON(http.StatusOK, timeline)
 }
 
+// GetPathTimeline returns the request timeline for a single path
+func (h *DashboardHandler) GetPathTimeline(c *gin.Context) {
+	path := c.Query("path")
+	if path == "" || len(path) > 2048 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "path is required (max 2048 characters)"})
+		return
+	}
+
+	match := c.DefaultQuery("match", repositories.PathMatchExact)
+	switch match {
+	case repositories.PathMatchExact, repositories.PathMatchPrefix, repositories.PathMatchContains:
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "match must be one of: exact, prefix, contains"})
+		return
+	}
+
+	timeline, err := h.statsRepo.GetPathTimeline(path, match, h.getHours(c), h.convertToRepoFilters(h.getServiceFilters(c)), h.buildExcludeIPFilter(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get path timeline"})
+		return
+	}
+	c.JSON(http.StatusOK, timeline)
+}
+
 // GetTrafficHeatmap returns traffic heatmap data
 func (h *DashboardHandler) GetTrafficHeatmap(c *gin.Context) {
 	// Heatmap defaults to 30 days

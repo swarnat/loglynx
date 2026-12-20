@@ -114,6 +114,29 @@
     </div>
 </div>
 
+<!-- Path Timeline -->
+<div class="chart-container medium mb-4">
+    <div class="chart-header">
+        <div>
+            <h5 class="chart-title">
+                <i class="fas fa-chart-line"></i>
+                Path Requests Over Time
+            </h5>
+            <p class="chart-subtitle" id="pathTimelineSubtitle">Enter a path or click a row in the Top Paths table</p>
+        </div>
+        <div class="d-flex gap-2 align-items-center">
+            <input type="text" id="pathFilterInput" class="form-control form-control-sm" style="width: 280px;" placeholder="/api/users" maxlength="2048" autocomplete="off">
+            <select id="pathFilterMatch" class="form-select form-select-sm" style="width: auto;">
+                <option value="exact">Exact</option>
+                <option value="prefix">Starts with</option>
+                <option value="contains">Contains</option>
+            </select>
+            <button class="btn btn-outline btn-sm" id="pathFilterClear" title="Clear path filter"><i class="fas fa-times"></i></button>
+        </div>
+    </div>
+    <canvas id="pathTimelineChart"></canvas>
+</div>
+
 <!-- Top Paths Table -->
     <div class="table-container mb-4">
     <div class="table-header">
@@ -198,6 +221,7 @@
         let referrerDomainsTable;
         let methodChartInstance;
         let topPathsChartInstance;
+        let pathTimelineChartInstance;
 
         function getTimeLabel(hours) {
             if (hours === 0) return 'All time';
@@ -320,6 +344,89 @@
                 });
         }
 
+        function destroyPathTimelineChart() {
+            if (pathTimelineChartInstance) {
+                pathTimelineChartInstance.destroy();
+                pathTimelineChartInstance = null;
+            }
+        }
+
+        async function loadPathTimeline() {
+            const path = document.getElementById('pathFilterInput').value.trim();
+            const match = document.getElementById('pathFilterMatch').value;
+            const subtitle = document.getElementById('pathTimelineSubtitle');
+
+            const params = new URLSearchParams(window.location.search);
+            if (path) {
+                params.set('path', path);
+                params.set('match', match);
+            } else {
+                params.delete('path');
+                params.delete('match');
+            }
+            const query = params.toString();
+            history.replaceState(null, '', window.location.pathname + (query ? '?' + query : ''));
+
+            if (!path) {
+                destroyPathTimelineChart();
+                subtitle.textContent = 'Enter a path or click a row in the Top Paths table';
+                return;
+            }
+
+            const result = await LogLynxAPI.getPathTimeline(path, currentTimeRange, match);
+            // Ignore the response if the filter changed while the request was in flight
+            if (path !== document.getElementById('pathFilterInput').value.trim()) return;
+            if (!result.success) {
+                LogLynxUtils.showNotification('Failed to load path timeline', 'error');
+                return;
+            }
+
+            const data = result.data || [];
+            const total = data.reduce((sum, d) => sum + d.requests, 0);
+            subtitle.textContent = `${total.toLocaleString()} requests for ${path} (${match})`;
+
+            destroyPathTimelineChart();
+            pathTimelineChartInstance = LogLynxCharts.createLineChart('pathTimelineChart', {
+                labels: LogLynxCharts.formatTimelineLabels(data, currentTimeRange),
+                datasets: [{
+                    label: 'Requests',
+                    data: data.map(d => d.requests),
+                    borderColor: '#F46319',
+                    backgroundColor: 'rgba(244, 99, 25, 0.15)',
+                    fill: true,
+                    tension: 0.3
+                }]
+            });
+        }
+
+        function setPathFilter(path, match) {
+            document.getElementById('pathFilterInput').value = path;
+            document.getElementById('pathFilterMatch').value = match || 'exact';
+            loadPathTimeline();
+            document.getElementById('pathTimelineChart').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        function initPathFilter() {
+            const input = document.getElementById('pathFilterInput');
+            const matchSelect = document.getElementById('pathFilterMatch');
+            const params = new URLSearchParams(window.location.search);
+            input.value = params.get('path') || '';
+            if (['exact', 'prefix', 'contains'].includes(params.get('match'))) {
+                matchSelect.value = params.get('match');
+            }
+
+            let debounce;
+            input.addEventListener('input', () => {
+                clearTimeout(debounce);
+                debounce = setTimeout(loadPathTimeline, 400);
+            });
+            matchSelect.addEventListener('change', loadPathTimeline);
+            document.getElementById('pathFilterClear').addEventListener('click', () => {
+                input.value = '';
+                loadPathTimeline();
+            });
+        }
+
         function reloadContentData(includeTables = true) {
             applyTimeLabel();
             if (includeTables) {
@@ -329,11 +436,13 @@
             loadTopPathsChart();
             loadSummary();
             loadReferrerCount();
+            loadPathTimeline();
         }
 
         document.addEventListener('DOMContentLoaded', () => {
             LogLynxUtils.setActiveNavItem('content');
             initTimeRangeSelector();
+            initPathFilter();
             applyTimeLabel();
 
             topPathsTable = $('#topPathsTable').DataTable({
@@ -357,6 +466,11 @@
                 order: [[1, 'desc']],
                 pageLength: 25
             });
+
+            $('#topPathsTable tbody').on('click', 'tr', function () {
+                const row = topPathsTable.row(this).data();
+                if (row) setPathFilter(row.path, 'exact');
+            }).css('cursor', 'pointer');
 
             topReferrersTable = $('#topReferrersTable').DataTable({
                 ajax: {

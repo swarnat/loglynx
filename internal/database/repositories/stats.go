@@ -51,6 +51,7 @@ type StatsRepository interface {
 	GetSummary(hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) (*StatsSummary, error)
 	GetTimelineStats(hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*TimelineData, error)
 	GetStatusCodeTimeline(hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*StatusCodeTimelineData, error)
+	GetPathTimeline(path string, match string, hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*TimelineData, error)
 	GetTrafficHeatmap(days int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*TrafficHeatmapData, error)
 	GetTopPaths(hours int, limit int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*PathStats, error)
 	GetTopCountries(hours int, limit int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*CountryStats, error)
@@ -649,24 +650,28 @@ func (r *statsRepo) GetSummary(hours int, filters []ServiceFilter, excludeIP *Ex
 	return summary, nil
 }
 
+// timelineBucketExpr returns the SQLite expression used to bucket timestamps
+// with a granularity adapted to the requested time range
+// OPTIMIZED: Uses substr() instead of strftime() for the all-time range
+func timelineBucketExpr(hours int) string {
+	switch {
+	case hours > 0 && hours <= 24:
+		return "strftime('%Y-%m-%dT%H:00:00Z', timestamp)" // hourly UTC
+	case hours > 0 && hours <= 168:
+		return "strftime('%Y-%m-%dT', timestamp) || printf('%02d', (CAST(strftime('%H', timestamp) AS INTEGER) / 6) * 6) || ':00:00Z'" // 6-hour blocks UTC
+	case hours > 0 && hours <= 720:
+		return "strftime('%Y-%m-%dT00:00:00Z', timestamp)" // daily UTC
+	default:
+		return "substr(timestamp, 1, 7)" // monthly bucket, index-friendly for all-time ranges
+	}
+}
+
 // GetTimelineStats returns time-based statistics with adaptive granularity
 // OPTIMIZED: Uses substr() instead of strftime() for faster grouping on string timestamps
 func (r *statsRepo) GetTimelineStats(hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*TimelineData, error) {
 	var timeline []*TimelineData
 
-	// Adaptive grouping based on time range
-	var groupBy string
-
-	switch {
-	case hours > 0 && hours <= 24:
-		groupBy = "strftime('%Y-%m-%dT%H:00:00Z', timestamp)" // hourly UTC
-	case hours > 0 && hours <= 168:
-		groupBy = "strftime('%Y-%m-%dT', timestamp) || printf('%02d', (CAST(strftime('%H', timestamp) AS INTEGER) / 6) * 6) || ':00:00Z'" // 6-hour blocks UTC
-	case hours > 0 && hours <= 720:
-		groupBy = "strftime('%Y-%m-%dT00:00:00Z', timestamp)" // daily UTC
-	default:
-		groupBy = "substr(timestamp, 1, 7)" // monthly bucket, index-friendly for all-time ranges
-	}
+	groupBy := timelineBucketExpr(hours)
 
 	query := r.db.Model(&models.HTTPRequest{}).
 		Select(groupBy + " as hour, COUNT(*) as requests, COUNT(DISTINCT client_ip) as unique_visitors, COALESCE(SUM(response_size), 0) as bandwidth, COALESCE(AVG(response_time_ms), 0) as avg_response_time")
@@ -687,6 +692,55 @@ func (r *statsRepo) GetTimelineStats(hours int, filters []ServiceFilter, exclude
 	}
 
 	r.logger.Trace("Generated timeline stats", r.logger.Args("hours", hours, "data_points", len(timeline), "service_filters", filters))
+	return timeline, nil
+}
+
+// Path match modes accepted by GetPathTimeline
+const (
+	PathMatchExact    = "exact"
+	PathMatchPrefix   = "prefix"
+	PathMatchContains = "contains"
+)
+
+// likeEscaper escapes LIKE wildcards so user input is matched literally
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// GetPathTimeline returns the request timeline for a single path (or a path prefix/substring)
+// with the same adaptive granularity as GetTimelineStats
+func (r *statsRepo) GetPathTimeline(path string, match string, hours int, filters []ServiceFilter, excludeIP *ExcludeIPFilter) ([]*TimelineData, error) {
+	var timeline []*TimelineData
+
+	groupBy := timelineBucketExpr(hours)
+
+	query := r.db.Model(&models.HTTPRequest{}).
+		Select(groupBy + " as hour, COUNT(*) as requests, COUNT(DISTINCT client_ip) as unique_visitors, COALESCE(SUM(response_size), 0) as bandwidth, COALESCE(AVG(response_time_ms), 0) as avg_response_time")
+
+	switch match {
+	case PathMatchPrefix:
+		query = query.Where(`path LIKE ? ESCAPE '\'`, likeEscaper.Replace(path)+"%")
+	case PathMatchContains:
+		query = query.Where(`path LIKE ? ESCAPE '\'`, "%"+likeEscaper.Replace(path)+"%")
+	default:
+		query = query.Where("path = ?", path)
+	}
+
+	if hours > 0 {
+		since := time.Now().Add(-time.Duration(hours) * time.Hour)
+		query = query.Where("timestamp > ?", since)
+	}
+
+	query = r.applyServiceFilters(query, filters)
+	if excludeIP != nil {
+		query = r.applyExcludeIPs(query, excludeIP.ClientIPs, excludeIP.ExcludeServices)
+	}
+	query = query.Group(groupBy).Order("hour")
+
+	if err := query.Scan(&timeline).Error; err != nil {
+		r.logger.WithCaller().Error("Failed to get path timeline", r.logger.Args("error", err, "path", path, "match", match))
+		return nil, err
+	}
+
+	r.logger.Trace("Generated path timeline", r.logger.Args("path", path, "match", match, "hours", hours, "data_points", len(timeline)))
 	return timeline, nil
 }
 
