@@ -261,9 +261,9 @@ func (sp *SourceProcessor) processLoop() {
 			return
 
 		case <-positionUpdateTicker.C:
-			// Periodically update position even if batch is not flushed yet
-			// This ensures the progress bar updates smoothly
-			if lastReadPos > 0 && lastReadPos != lastUpdatedPos {
+			// Periodically update position if it moved without a flush (e.g. empty lines).
+			// Never save it while parsed requests are pending: a crash would lose them.
+			if len(batch) == 0 && lastReadPos > 0 && lastReadPos != lastUpdatedPos {
 				sp.updatePosition(lastReadPos, lastReadInode, lastReadLine)
 				lastUpdatedPos = lastReadPos
 			}
@@ -291,6 +291,14 @@ func (sp *SourceProcessor) processLoop() {
 					sp.logger.Args("source", sp.source.Name, "error", err))
 				continue
 			}
+
+			lastReadPos = newPos
+			lastReadInode = newInode
+			lastReadLine = newLastLine
+
+			// Update reader position immediately to prevent re-reading the same lines.
+			// The position can move without new lines, e.g. past empty lines.
+			sp.reader.UpdatePosition(newPos, newInode, newLastLine)
 
 			if len(lines) == 0 {
 				// No new lines - reached EOF
@@ -332,13 +340,6 @@ func (sp *SourceProcessor) processLoop() {
 			parsedRequests := sp.parseAndEnrichParallel(lines)
 			batch = append(batch, parsedRequests...)
 
-			lastReadPos = newPos
-			lastReadInode = newInode
-			lastReadLine = newLastLine
-
-			// Update reader position immediately to prevent re-reading the same lines
-			sp.reader.UpdatePosition(newPos, newInode, newLastLine)
-
 			// Flush if batch is full AND update position only after successful flush
 			if len(batch) >= sp.batchSize {
 				sp.logger.Trace("Batch full, flushing",
@@ -351,8 +352,8 @@ func (sp *SourceProcessor) processLoop() {
 				sp.updatePosition(lastReadPos, lastReadInode, lastReadLine)
 				lastUpdatedPos = lastReadPos
 			}
-			// Note: Position is updated periodically by positionUpdateTicker
-			// even if batch is not full yet (for progress tracking)
+			// Note: A batch that is not full yet is flushed by flushTimer, which also
+			// saves the position
 		}
 	}
 }
